@@ -50,6 +50,20 @@ TokenBucket.reset(:user_42, :api_limiter)
 - `tokens(bucket, server \\ TokenBucket)` returns the current (refilled) balance.
 - `reset(bucket, server \\ TokenBucket)` drops a bucket's state; the next call starts
   it at full capacity.
+- `sweep(server \\ TokenBucket)` drops every bucket untouched for at least
+  `:idle_ttl` milliseconds and returns the count removed.
+
+When `:idle_ttl` is set, `TokenBucket.Sweeper` can call `sweep/1` on a timer so
+long-lived servers do not accumulate one map entry per key forever:
+
+```elixir
+{TokenBucket, name: :api_limiter, idle_ttl: 300_000}
+{TokenBucket.Sweeper, name: :api_sweeper, server: :api_limiter, interval: 60_000}
+```
+
+The default application tree runs both children, with a five-minute idle TTL and
+a one-minute sweep interval. A bucket's idle clock is refreshed on every `allow?/3`
+and `tokens/2` call.
 
 `capacity` is the maximum balance, `refill_rate` is the number of tokens added per
 `interval` milliseconds. A bucket refills continuously based on monotonic time, not
@@ -57,8 +71,12 @@ in discrete ticks, so a bucket is never "almost" refilled at a boundary.
 
 ## Supervision and failure semantics
 
-- The default instance is one child (`TokenBucket`) of `TokenBucket.Supervisor`,
-  started by `TokenBucket.Application` with strategy `:one_for_one`.
+- The default tree has two children of `TokenBucket.Supervisor`, started by
+  `TokenBucket.Application` with strategy `:one_for_one`: `TokenBucket` and
+  `TokenBucket.Sweeper`.
+- `TokenBucket.Sweeper` is a leaf process with no bucket state. If the limiter is
+  restarting when a sweep fires, the sweeper catches the exit and retries on the
+  next interval, so a limiter crash does not cascade into the sweeper.
 - `TokenBucket` is a `GenServer` with no linked helpers and no side effects in
   `handle_call`: the only state is the `buckets` map.
 - If the process crashes, the supervisor restarts it with an empty bucket map.
@@ -76,8 +94,10 @@ in discrete ticks, so a bucket is never "almost" refilled at a boundary.
 
 ```
 lib/token_bucket.ex             # GenServer: bucket state, refill math, public API
+lib/token_bucket/sweeper.ex     # periodic idle bucket sweeper
 lib/token_bucket/application.ex # OTP application and one_for_one supervisor
 test/token_bucket_test.exs      # capacity, refill, and reset behaviour
+test/token_bucket/sweeper_test.exs # idle TTL and sweeper behaviour
 mix.exs                         # project definition
 ```
 
