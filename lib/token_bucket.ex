@@ -22,6 +22,8 @@ defmodule TokenBucket do
     * `:capacity` - maximum tokens per bucket, defaults to `10`
     * `:refill_rate` - tokens added per `:interval`, defaults to `2`
     * `:interval` - refill period in milliseconds, defaults to `1000`
+    * `:idle_ttl` - drop buckets untouched for this many milliseconds, or `nil` to
+      keep them forever; defaults to `nil`
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -57,18 +59,33 @@ defmodule TokenBucket do
     GenServer.call(server, {:reset, bucket})
   end
 
+  @doc """
+  Removes every bucket that has been untouched for at least `:idle_ttl`.
+
+  Returns the number of removed buckets. Without `:idle_ttl` configured this is
+  always `0` and no state changes.
+  """
+  @spec sweep(server()) :: non_neg_integer()
+  def sweep(server \\ __MODULE__) do
+    GenServer.call(server, :sweep)
+  end
+
   @impl true
   def init(opts) do
     capacity = Keyword.get(opts, :capacity, 10)
     refill_rate = Keyword.get(opts, :refill_rate, 2)
     interval = Keyword.get(opts, :interval, 1000)
+    idle_ttl = Keyword.get(opts, :idle_ttl)
 
-    if capacity > 0 and refill_rate > 0 and interval > 0 do
+    ttl_valid = is_nil(idle_ttl) or idle_ttl > 0
+
+    if capacity > 0 and refill_rate > 0 and interval > 0 and ttl_valid do
       {:ok,
        %{
          capacity: capacity * 1.0,
          refill_rate: refill_rate * 1.0,
          interval: interval,
+         idle_ttl: idle_ttl,
          buckets: %{}
        }}
     else
@@ -94,6 +111,21 @@ defmodule TokenBucket do
 
   def handle_call({:reset, bucket}, _from, state) do
     {:reply, :ok, %{state | buckets: Map.delete(state.buckets, bucket)}}
+  end
+
+  def handle_call(:sweep, _from, %{idle_ttl: nil} = state) do
+    {:reply, 0, state}
+  end
+
+  def handle_call(:sweep, _from, state) do
+    now = now_ms()
+
+    {stale, fresh} =
+      Enum.split_with(state.buckets, fn {_bucket, %{updated_at: updated_at}} ->
+        now - updated_at >= state.idle_ttl
+      end)
+
+    {:reply, length(stale), %{state | buckets: Map.new(fresh)}}
   end
 
   defp refill(bucket, state) do
