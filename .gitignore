@@ -1,0 +1,22 @@
+# Build artifacts
+/_build/
+/cover/
+/deps/
+/doc/
+/.fetch
+
+# Crash dumps and runtime state
+erl_crash.dump
+*.ez
+*.beam
+/config/*.secret.exs
+
+# Editor and language tooling
+.elixir_ls/
+.lexical/
+.vscode/
+.idea/
+
+# Local environment
+.env
+.env.*
